@@ -29,6 +29,7 @@ import {
   Download,
   Upload,
   Mail,
+  FileText,
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { useApp } from '../context/AppProvider';
@@ -72,7 +73,7 @@ import MaintenancePmPlanBoard, { PmPlanLegend } from '../components/MaintenanceP
 import PremiumComplaintDashboard from '../components/PremiumComplaintDashboard';
 import ComplaintsInbox, { type ComplaintsViewFilter } from '../components/ComplaintsInbox';
 import MaintenanceQRPrintModal from '../components/MaintenanceQRPrintModal';
-import MaintenanceDoneModal from '../components/MaintenanceDoneModal';
+import MaintenanceDoneModal, { type MaintenanceDonePayload } from '../components/MaintenanceDoneModal';
 import MaintenanceResolveModal, { type ResolveComplaintPayload } from '../components/MaintenanceResolveModal';
 import MaintenanceMachineEditModal from '../components/MaintenanceMachineEditModal';
 import ThisMonthPmModal from '../components/ThisMonthPmModal';
@@ -815,12 +816,7 @@ export default function MaintenancePage() {
     });
   };
 
-  const confirmMachineDone = async (payload: {
-    nextMaintenanceDate: string;
-    remarks: string;
-    technicianCount: number;
-    technicianNames: string[];
-  }) => {
+  const confirmMachineDone = async (payload: MaintenanceDonePayload) => {
     if (!doneMachine || markingDoneId) return;
     setMarkingDoneId(doneMachine.id);
     try {
@@ -2294,10 +2290,19 @@ function DetailField({ label, value }: { label: string; value?: React.ReactNode 
   );
 }
 
+function resolveCheckSheetHref(url?: string): string {
+  const raw = String(url || '').trim();
+  if (!raw) return '';
+  if (/^https?:\/\//i.test(raw)) return raw;
+  const base = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
+  return `${base}${raw.startsWith('/') ? raw : `/${raw}`}`;
+}
+
 function PmHistoryPanel({ machine }: { machine: MaintenanceMachine }) {
   const currentPlan = effectiveNextMaintenanceDate(machine);
   const pending = pendingPlanDates(machine);
   const nextKey = pending[0] ? formatDateIso(pending[0]) : '';
+  const completedLogs = [...(machine.pmLogs || [])].reverse();
 
   return (
     <div className="space-y-3 mt-4">
@@ -2330,6 +2335,57 @@ function PmHistoryPanel({ machine }: { machine: MaintenanceMachine }) {
                   </span>
                   {isNext ? (
                     <span className="text-[8px] font-black uppercase tracking-wider text-blue-600 shrink-0">Next</span>
+                  ) : null}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+
+      <div className="rounded-xl border border-slate-200 bg-white px-3 py-2.5 shadow-sm">
+        <p className="text-[9px] font-black uppercase tracking-wider text-slate-400 mb-2">
+          Completed PM History ({completedLogs.length})
+        </p>
+        {completedLogs.length === 0 ? (
+          <p className="text-xs font-medium text-slate-500">No completed PM records yet.</p>
+        ) : (
+          <ul className="space-y-2 max-h-72 overflow-y-auto pr-0.5">
+            {completedLogs.map((log, idx) => {
+              const sheetHref = resolveCheckSheetHref(log.checkSheetUrl);
+              return (
+                <li
+                  key={`${log.doneOn}-${idx}`}
+                  className="rounded-lg border border-emerald-100 bg-emerald-50/40 px-2.5 py-2 space-y-1"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-emerald-900">
+                      Done: {formatDate(log.doneOn)}
+                    </span>
+                    {log.plannedDate ? (
+                      <span className="text-[10px] font-semibold text-slate-500">
+                        Plan: {formatDate(log.plannedDate)}
+                      </span>
+                    ) : null}
+                  </div>
+                  {log.technicianNames?.length ? (
+                    <p className="text-[11px] text-slate-600">
+                      By: <span className="font-semibold">{formatTechnicianNames(log.technicianNames)}</span>
+                    </p>
+                  ) : null}
+                  {log.doneRemarks ? (
+                    <p className="text-[11px] text-slate-700 leading-snug line-clamp-3">{log.doneRemarks}</p>
+                  ) : null}
+                  {sheetHref ? (
+                    <a
+                      href={sheetHref}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 mt-1 px-2 py-1 rounded-md bg-white border border-emerald-200 text-[10px] font-bold text-emerald-700 hover:bg-emerald-100/60 transition-colors"
+                    >
+                      <FileText size={11} />
+                      <span className="truncate max-w-[180px]">{log.checkSheetName || 'View Check Sheet'}</span>
+                    </a>
                   ) : null}
                 </li>
               );
@@ -2455,6 +2511,22 @@ function MachineDetailPopup({
                     <DetailField
                       label="Last PM By"
                       value={formatTechnicianNames(lastPmLog.technicianNames)}
+                    />
+                  ) : null}
+                  {(lastPmLog?.checkSheetUrl || machine.lastCheckSheetUrl) ? (
+                    <DetailField
+                      label="Last Check Sheet"
+                      value={
+                        <a
+                          href={resolveCheckSheetHref(lastPmLog?.checkSheetUrl || machine.lastCheckSheetUrl)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-blue-700 hover:underline font-bold text-xs"
+                        >
+                          <FileText size={13} />
+                          <span>{lastPmLog?.checkSheetName || machine.lastCheckSheetName || 'View Check Sheet'}</span>
+                        </a>
+                      }
                     />
                   ) : null}
                 </div>

@@ -2942,6 +2942,21 @@ import crypto from "crypto";
 function ensureUploadDir() {
   if (!fs3.existsSync(UPLOAD_DIR)) fs3.mkdirSync(UPLOAD_DIR, { recursive: true });
 }
+function readLocalIndex() {
+  try {
+    if (!fs3.existsSync(LOCAL_INDEX_FILE)) return [];
+    const parsed = JSON.parse(fs3.readFileSync(LOCAL_INDEX_FILE, "utf-8"));
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+function writeLocalIndex(record) {
+  fs3.mkdirSync(path3.dirname(LOCAL_INDEX_FILE), { recursive: true });
+  const rows = readLocalIndex().filter((r) => r.fileId !== record.fileId);
+  rows.push(record);
+  fs3.writeFileSync(LOCAL_INDEX_FILE, JSON.stringify(rows, null, 2), "utf-8");
+}
 async function saveLocalUpload(opts) {
   const fileId = `local-${crypto.randomUUID()}`;
   if (isSupabaseMode()) {
@@ -2963,17 +2978,22 @@ async function saveLocalUpload(opts) {
   const diskPath = path3.join(UPLOAD_DIR, diskName);
   fs3.writeFileSync(diskPath, Buffer.from(opts.base64Data, "base64"));
   const viewUrl = `/api/file/view?id=${encodeURIComponent(fileId)}`;
-  await saveUploadedFile3({
+  const record = {
     fileId,
     fileName: opts.filename,
     mimeType: opts.mimeType,
     diskPath,
     url: viewUrl
-  });
+  };
+  if (isSqlMode()) {
+    await saveUploadedFile3(record);
+  } else {
+    writeLocalIndex(record);
+  }
   return { fileId, url: viewUrl, viewUrl, fileName: opts.filename };
 }
 async function readLocalUpload(fileId) {
-  const record = await getUploadedFile3(fileId);
+  const record = isSupabaseMode() || isSqlMode() ? await getUploadedFile3(fileId) : readLocalIndex().find((r) => r.fileId === fileId) || null;
   if (!record) return null;
   if (isSupabaseMode() && record.diskPath) {
     const remote = await downloadFromStorage(record.diskPath);
@@ -2984,13 +3004,14 @@ async function readLocalUpload(fileId) {
   const bytes = new Uint8Array(fs3.readFileSync(record.diskPath));
   return { bytes, contentType: record.mimeType || "application/octet-stream", fileName: record.fileName };
 }
-var UPLOAD_DIR;
+var UPLOAD_DIR, LOCAL_INDEX_FILE;
 var init_sqlFiles = __esm({
   "server/sqlFiles.ts"() {
     init_sqlStore();
     init_sqlConfig();
     init_supabaseClient();
     UPLOAD_DIR = path3.join(process.cwd(), "data", "uploads");
+    LOCAL_INDEX_FILE = path3.join(process.cwd(), "data", "uploaded_files.json");
   }
 });
 
@@ -4701,6 +4722,8 @@ ${APP_NAME}`;
 }
 function buildPreventiveSolvedEmail(m) {
   const peopleWorked = formatTechnicianNames(m.technicianNames);
+  const baseUrl = (getEnv("APP_BASE_URL") || getEnv("FRONTEND_URL") || "").replace(/\/$/, "");
+  const resolvedCheckSheetUrl = m.checkSheetUrl && m.checkSheetUrl.startsWith("/") && baseUrl ? `${baseUrl}${m.checkSheetUrl}` : m.checkSheetUrl || "";
   const subject = `Maintenance Completed \u2014 ${m.assetCode} (${m.machineNumber})`;
   const extra = [
     identityText(m),
@@ -4709,6 +4732,7 @@ function buildPreventiveSolvedEmail(m) {
     `Closed By: ${m.resolvedBy}`,
     m.technicianCount ? `People Worked: ${m.technicianCount}` : "",
     peopleWorked !== "-" ? `Names: ${peopleWorked}` : "",
+    resolvedCheckSheetUrl ? `Check Sheet${m.checkSheetName ? ` (${m.checkSheetName})` : ""}: ${resolvedCheckSheetUrl}` : "",
     reminderText(m.reminderCount)
   ].filter(Boolean).join("\n");
   const text = `Dear Sir / Madam,
@@ -4735,6 +4759,7 @@ ${APP_NAME}`;
       ${kvRow("Closed By", m.resolvedBy)}
       ${m.technicianCount ? kvRow("People Worked", String(m.technicianCount)) : ""}
       ${peopleWorked !== "-" ? kvRow("Names", peopleWorked) : ""}
+      ${resolvedCheckSheetUrl ? `<tr><td style="padding:8px 12px;border:1px solid #e2e8f0;background:#f8fafc;font-weight:700;color:#475569;width:36%;">PM Check Sheet</td><td style="padding:8px 12px;border:1px solid #e2e8f0;color:#0f172a;"><a href="${escapeHtml(resolvedCheckSheetUrl)}" style="color:#2563eb;font-weight:700;">View ${escapeHtml(m.checkSheetName || "Check Sheet")}</a></td></tr>` : ""}
       ${reminderHtml(m.reminderCount)}
     </table>
     ${m.remarks ? `<p style="margin:0 0 8px;font-weight:700;">Close-out remark</p><div style="padding:14px;background:#ecfdf5;border:1px solid #a7f3d0;border-radius:10px;white-space:pre-wrap;">${escapeHtml(m.remarks)}</div>` : ""}
@@ -15297,13 +15322,58 @@ app.post("/api/maintenance/machines/:id/done", async (req, res) => {
     if ("error" in technicians) {
       return res.status(400).json({ error: technicians.error });
     }
+    const rawDoneOn = String(body.doneOn || "").trim();
+    const doneMatch = rawDoneOn.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!doneMatch) {
+      return res.status(400).json({ error: "Maintenance done date is required (YYYY-MM-DD)" });
+    }
+    const doneY = Number(doneMatch[1]);
+    const doneM = Number(doneMatch[2]);
+    const doneD = Number(doneMatch[3]);
+    const doneDateObj = new Date(doneY, doneM - 1, doneD);
+    if (doneDateObj.getFullYear() !== doneY || doneDateObj.getMonth() !== doneM - 1 || doneDateObj.getDate() !== doneD) {
+      return res.status(400).json({ error: "Enter a valid maintenance done date" });
+    }
+    if (rawDoneOn > todayKey()) {
+      return res.status(400).json({ error: "Maintenance done date cannot be in the future" });
+    }
+    const doneOn = rawDoneOn;
     const remarks = String(body.remarks || "").trim();
     const wordCount = remarks.split(/\s+/).filter(Boolean).length;
-    if (wordCount < 50) {
-      return res.status(400).json({ error: "Close-out remark must be at least 50 words" });
+    if (wordCount < 20) {
+      return res.status(400).json({ error: "Close-out remark must be at least 20 words" });
     }
+    const checkSheetData = String(body.checkSheetData || "").trim();
+    if (!checkSheetData) {
+      return res.status(400).json({ error: "Preventive maintenance check sheet upload is required" });
+    }
+    const sheetMatches = checkSheetData.match(
+      /^data:(image\/(?:jpeg|jpg|png|webp)|application\/pdf);base64,(.+)$/i
+    );
+    if (!sheetMatches) {
+      return res.status(400).json({ error: "Check sheet must be a PDF, JPEG, PNG, or WebP file" });
+    }
+    const rawMime = sheetMatches[1].toLowerCase();
+    const mimeType = rawMime === "image/jpg" ? "image/jpeg" : rawMime;
+    const base64Data = sheetMatches[2];
+    const sheetBytes = Buffer.from(base64Data, "base64");
+    if (sheetBytes.length === 0) {
+      return res.status(400).json({ error: "Uploaded check sheet file is empty" });
+    }
+    if (sheetBytes.length > 4 * 1024 * 1024) {
+      return res.status(413).json({ error: "Check sheet file too large (max 4 MB)" });
+    }
+    const defaultExt = mimeType === "application/pdf" ? "pdf" : mimeType.split("/")[1] || "jpg";
+    const safeCheckSheetName = String(body.checkSheetName || `pm-check-sheet.${defaultExt}`).replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 120);
+    const { saveLocalUpload: saveLocalUpload2 } = await Promise.resolve().then(() => (init_sqlFiles(), sqlFiles_exports));
+    const savedCheckSheet = await saveLocalUpload2({
+      filename: safeCheckSheetName,
+      mimeType,
+      base64Data
+    });
+    const checkSheetUrl = savedCheckSheet.viewUrl || savedCheckSheet.url;
+    const checkSheetName = savedCheckSheet.fileName;
     const actor = String(req.authUser?.email || "System");
-    const doneOn = todayKey();
     const custom = isCustomTrend(machineTrendMonths(current));
     const plannedDate = effectiveNextMaintenanceDate(current);
     const plannedKey = String(plannedDate || "").trim().slice(0, 10);
@@ -15325,7 +15395,9 @@ app.post("/api/maintenance/machines/:id/done", async (req, res) => {
       customPlanDates = merged.customPlanDates.length ? merged.customPlanDates : void 0;
     } else {
       if (!resolvedNext) {
-        resolvedNext = suggestNextMaintenanceDate(/* @__PURE__ */ new Date(), machineTrendMonths(current));
+        const fromDone = suggestNextMaintenanceDate(doneOn, machineTrendMonths(current));
+        const fromDoneDays = daysUntilDate(fromDone);
+        resolvedNext = fromDoneDays != null && fromDoneDays > 7 ? fromDone : suggestNextMaintenanceDate(/* @__PURE__ */ new Date(), machineTrendMonths(current));
       }
     }
     const wasAlreadyPlanned = pendingPlanDates(current).some(
@@ -15347,6 +15419,8 @@ app.post("/api/maintenance/machines/:id/done", async (req, res) => {
       customPlanDates,
       status: "Active",
       remarks,
+      lastCheckSheetUrl: checkSheetUrl,
+      lastCheckSheetName: checkSheetName,
       pmLogs: [
         ...current.pmLogs || [],
         {
@@ -15355,7 +15429,9 @@ app.post("/api/maintenance/machines/:id/done", async (req, res) => {
           technicianCount: technicians.technicianCount,
           technicianNames: technicians.technicianNames,
           doneBy: actor,
-          doneRemarks: remarks
+          doneRemarks: remarks,
+          checkSheetUrl,
+          checkSheetName
         }
       ],
       lastReminderEmailOn: void 0,
@@ -15367,20 +15443,26 @@ app.post("/api/maintenance/machines/:id/done", async (req, res) => {
       updatedAt: (/* @__PURE__ */ new Date()).toISOString()
     };
     const saved = await upsertMaintenanceMachine(updated);
-    const meta = await getMaintenanceMeta();
-    const to = getPlantMaintenanceEmails(meta.plantContacts, saved.plantCode);
-    if (to.length) {
-      const payload = buildPreventiveSolvedEmail({
-        ...pickMailIdentity(current),
-        completedOn: doneOn,
-        plannedDate,
-        reminderCount,
-        resolvedBy: actor,
-        technicianCount: technicians.technicianCount,
-        technicianNames: technicians.technicianNames,
-        remarks
-      });
-      await sendMaintenanceMail({ to, ...payload });
+    try {
+      const meta = await getMaintenanceMeta();
+      const to = getPlantMaintenanceEmails(meta.plantContacts, saved.plantCode);
+      if (to.length) {
+        const payload = buildPreventiveSolvedEmail({
+          ...pickMailIdentity(current),
+          completedOn: doneOn,
+          plannedDate,
+          reminderCount,
+          resolvedBy: actor,
+          technicianCount: technicians.technicianCount,
+          technicianNames: technicians.technicianNames,
+          remarks,
+          checkSheetUrl,
+          checkSheetName
+        });
+        await sendMaintenanceMail({ to, ...payload });
+      }
+    } catch (mailErr) {
+      console.warn("PM solved notification email failed:", mailErr instanceof Error ? mailErr.message : mailErr);
     }
     res.json({ success: true, machine: saved });
   } catch (error) {

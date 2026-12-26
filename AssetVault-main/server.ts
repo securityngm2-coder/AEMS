@@ -4877,22 +4877,80 @@ app.post("/api/maintenance/machines/:id/done", async (req, res) => {
     }
 
     const body = (req.body || {}) as {
+      doneOn?: string;
       nextMaintenanceDate?: string;
       remarks?: string;
       technicianCount?: number;
       technicianNames?: string[];
+      checkSheetData?: string;
+      checkSheetName?: string;
     };
     const technicians = parseTechnicianPayload(body);
     if ("error" in technicians) {
       return res.status(400).json({ error: technicians.error });
     }
+
+    const rawDoneOn = String(body.doneOn || "").trim();
+    const doneMatch = rawDoneOn.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!doneMatch) {
+      return res.status(400).json({ error: "Maintenance done date is required (YYYY-MM-DD)" });
+    }
+    const doneY = Number(doneMatch[1]);
+    const doneM = Number(doneMatch[2]);
+    const doneD = Number(doneMatch[3]);
+    const doneDateObj = new Date(doneY, doneM - 1, doneD);
+    if (
+      doneDateObj.getFullYear() !== doneY ||
+      doneDateObj.getMonth() !== doneM - 1 ||
+      doneDateObj.getDate() !== doneD
+    ) {
+      return res.status(400).json({ error: "Enter a valid maintenance done date" });
+    }
+    if (rawDoneOn > todayKey()) {
+      return res.status(400).json({ error: "Maintenance done date cannot be in the future" });
+    }
+    const doneOn = rawDoneOn;
+
     const remarks = String(body.remarks || "").trim();
     const wordCount = remarks.split(/\s+/).filter(Boolean).length;
-    if (wordCount < 50) {
-      return res.status(400).json({ error: "Close-out remark must be at least 50 words" });
+    if (wordCount < 20) {
+      return res.status(400).json({ error: "Close-out remark must be at least 20 words" });
     }
+
+    const checkSheetData = String(body.checkSheetData || "").trim();
+    if (!checkSheetData) {
+      return res.status(400).json({ error: "Preventive maintenance check sheet upload is required" });
+    }
+    const sheetMatches = checkSheetData.match(
+      /^data:(image\/(?:jpeg|jpg|png|webp)|application\/pdf);base64,(.+)$/i
+    );
+    if (!sheetMatches) {
+      return res.status(400).json({ error: "Check sheet must be a PDF, JPEG, PNG, or WebP file" });
+    }
+    const rawMime = sheetMatches[1].toLowerCase();
+    const mimeType = rawMime === "image/jpg" ? "image/jpeg" : rawMime;
+    const base64Data = sheetMatches[2];
+    const sheetBytes = Buffer.from(base64Data, "base64");
+    if (sheetBytes.length === 0) {
+      return res.status(400).json({ error: "Uploaded check sheet file is empty" });
+    }
+    if (sheetBytes.length > 4 * 1024 * 1024) {
+      return res.status(413).json({ error: "Check sheet file too large (max 4 MB)" });
+    }
+    const defaultExt = mimeType === "application/pdf" ? "pdf" : mimeType.split("/")[1] || "jpg";
+    const safeCheckSheetName = String(body.checkSheetName || `pm-check-sheet.${defaultExt}`)
+      .replace(/[^a-zA-Z0-9._-]/g, "_")
+      .slice(0, 120);
+    const { saveLocalUpload } = await import("./server/sqlFiles.js");
+    const savedCheckSheet = await saveLocalUpload({
+      filename: safeCheckSheetName,
+      mimeType,
+      base64Data,
+    });
+    const checkSheetUrl = savedCheckSheet.viewUrl || savedCheckSheet.url;
+    const checkSheetName = savedCheckSheet.fileName;
+
     const actor = String(req.authUser?.email || "System");
-    const doneOn = todayKey();
     const custom = isCustomTrend(machineTrendMonths(current));
     const plannedDate = effectiveNextMaintenanceDate(current);
     const plannedKey = String(plannedDate || "").trim().slice(0, 10);
@@ -4917,7 +4975,12 @@ app.post("/api/maintenance/machines/:id/done", async (req, res) => {
       customPlanDates = merged.customPlanDates.length ? merged.customPlanDates : undefined;
     } else {
       if (!resolvedNext) {
-        resolvedNext = suggestNextMaintenanceDate(new Date(), machineTrendMonths(current));
+        const fromDone = suggestNextMaintenanceDate(doneOn, machineTrendMonths(current));
+        const fromDoneDays = daysUntilDate(fromDone);
+        resolvedNext =
+          fromDoneDays != null && fromDoneDays > 7
+            ? fromDone
+            : suggestNextMaintenanceDate(new Date(), machineTrendMonths(current));
       }
     }
 
@@ -4941,6 +5004,8 @@ app.post("/api/maintenance/machines/:id/done", async (req, res) => {
       customPlanDates,
       status: "Active",
       remarks,
+      lastCheckSheetUrl: checkSheetUrl,
+      lastCheckSheetName: checkSheetName,
       pmLogs: [
         ...(current.pmLogs || []),
         {
@@ -4950,6 +5015,8 @@ app.post("/api/maintenance/machines/:id/done", async (req, res) => {
           technicianNames: technicians.technicianNames,
           doneBy: actor,
           doneRemarks: remarks,
+          checkSheetUrl,
+          checkSheetName,
         },
       ],
       lastReminderEmailOn: undefined,
@@ -4962,20 +5029,26 @@ app.post("/api/maintenance/machines/:id/done", async (req, res) => {
     };
     const saved = await upsertMaintenanceMachine(updated);
 
-    const meta = await getMaintenanceMeta();
-    const to = getPlantMaintenanceEmails(meta.plantContacts, saved.plantCode);
-    if (to.length) {
-      const payload = buildPreventiveSolvedEmail({
-        ...pickMailIdentity(current),
-        completedOn: doneOn,
-        plannedDate,
-        reminderCount,
-        resolvedBy: actor,
-        technicianCount: technicians.technicianCount,
-        technicianNames: technicians.technicianNames,
-        remarks,
-      });
-      await sendMaintenanceMail({ to, ...payload });
+    try {
+      const meta = await getMaintenanceMeta();
+      const to = getPlantMaintenanceEmails(meta.plantContacts, saved.plantCode);
+      if (to.length) {
+        const payload = buildPreventiveSolvedEmail({
+          ...pickMailIdentity(current),
+          completedOn: doneOn,
+          plannedDate,
+          reminderCount,
+          resolvedBy: actor,
+          technicianCount: technicians.technicianCount,
+          technicianNames: technicians.technicianNames,
+          remarks,
+          checkSheetUrl,
+          checkSheetName,
+        });
+        await sendMaintenanceMail({ to, ...payload });
+      }
+    } catch (mailErr) {
+      console.warn("PM solved notification email failed:", mailErr instanceof Error ? mailErr.message : mailErr);
     }
 
     res.json({ success: true, machine: saved });

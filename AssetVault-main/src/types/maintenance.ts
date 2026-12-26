@@ -20,6 +20,10 @@ export interface MaintenancePmLog {
   doneBy?: string;
   /** Close-out remark for this PM cycle. */
   doneRemarks?: string;
+  /** Uploaded PM check sheet URL (PDF or image). */
+  checkSheetUrl?: string;
+  /** File name of the uploaded PM check sheet. */
+  checkSheetName?: string;
 }
 
 /** 0 = Custom — dashboard uses only manually entered dates (no auto interval). */
@@ -115,6 +119,10 @@ export interface MaintenanceMachine {
   reminderCount?: number;
   /** Completed PM cycles for Plan vs Actual calendar. */
   pmLogs?: MaintenancePmLog[];
+  /** Most recent uploaded PM check sheet URL. */
+  lastCheckSheetUrl?: string;
+  /** Most recent uploaded PM check sheet file name. */
+  lastCheckSheetName?: string;
   createdBy?: string;
   createdAt?: string;
   updatedBy?: string;

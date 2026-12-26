@@ -222,8 +222,15 @@ export function buildPreventiveSolvedEmail(m: MachineMailIdentity & {
   technicianCount?: number;
   technicianNames?: string[];
   remarks?: string;
+  checkSheetUrl?: string;
+  checkSheetName?: string;
 }): { subject: string; html: string; text: string } {
   const peopleWorked = formatTechnicianNames(m.technicianNames);
+  const baseUrl = (getEnv("APP_BASE_URL") || getEnv("FRONTEND_URL") || "").replace(/\/$/, "");
+  const resolvedCheckSheetUrl =
+    m.checkSheetUrl && m.checkSheetUrl.startsWith("/") && baseUrl
+      ? `${baseUrl}${m.checkSheetUrl}`
+      : m.checkSheetUrl || "";
   const subject = `Maintenance Completed — ${m.assetCode} (${m.machineNumber})`;
   const extra = [
     identityText(m),
@@ -232,6 +239,7 @@ export function buildPreventiveSolvedEmail(m: MachineMailIdentity & {
     `Closed By: ${m.resolvedBy}`,
     m.technicianCount ? `People Worked: ${m.technicianCount}` : "",
     peopleWorked !== "-" ? `Names: ${peopleWorked}` : "",
+    resolvedCheckSheetUrl ? `Check Sheet${m.checkSheetName ? ` (${m.checkSheetName})` : ""}: ${resolvedCheckSheetUrl}` : "",
     reminderText(m.reminderCount),
   ]
     .filter(Boolean)
@@ -258,6 +266,7 @@ ${APP_NAME}`;
       ${kvRow("Closed By", m.resolvedBy)}
       ${m.technicianCount ? kvRow("People Worked", String(m.technicianCount)) : ""}
       ${peopleWorked !== "-" ? kvRow("Names", peopleWorked) : ""}
+      ${resolvedCheckSheetUrl ? `<tr><td style="padding:8px 12px;border:1px solid #e2e8f0;background:#f8fafc;font-weight:700;color:#475569;width:36%;">PM Check Sheet</td><td style="padding:8px 12px;border:1px solid #e2e8f0;color:#0f172a;"><a href="${escapeHtml(resolvedCheckSheetUrl)}" style="color:#2563eb;font-weight:700;">View ${escapeHtml(m.checkSheetName || "Check Sheet")}</a></td></tr>` : ""}
       ${reminderHtml(m.reminderCount)}
     </table>
     ${m.remarks ? `<p style="margin:0 0 8px;font-weight:700;">Close-out remark</p><div style="padding:14px;background:#ecfdf5;border:1px solid #a7f3d0;border-radius:10px;white-space:pre-wrap;">${escapeHtml(m.remarks)}</div>` : ""}
