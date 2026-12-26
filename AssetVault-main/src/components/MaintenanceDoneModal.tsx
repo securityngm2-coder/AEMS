@@ -14,9 +14,12 @@ import { plantShortName } from '../lib/plantDisplay';
 import type { MaintenanceTechnicianPayload } from '../lib/maintenanceTechnicians';
 import { buildTechnicianNameSlots, validateTechnicians } from '../lib/maintenanceTechnicians';
 import MaintenanceTechnicianFields from './MaintenanceTechnicianFields';
-import { countWords } from './MaintenanceResolveModal';
 
-export const MIN_PM_DONE_WORDS = 20;
+export const MIN_PM_DONE_LETTERS = 20;
+
+export function countLetters(text: string): number {
+  return text.replace(/\s+/g, '').length;
+}
 const MAX_CHECK_SHEET_PDF_BYTES = 3 * 1024 * 1024; // 3 MB raw -> ~4 MB base64 (safe for Vercel 4.5 MB limit)
 
 export type MaintenanceDonePayload = {
@@ -212,8 +215,8 @@ export default function MaintenanceDoneModal({
     }
   }, [machine]);
 
-  const words = useMemo(() => countWords(remarks), [remarks]);
-  const remarksOk = words >= MIN_PM_DONE_WORDS;
+  const letterCount = useMemo(() => countLetters(remarks), [remarks]);
+  const remarksOk = letterCount >= MIN_PM_DONE_LETTERS;
 
   const todayStr = localTodayIso();
   const doneOnParsed = useMemo(() => parseStrictYmd(doneOn), [doneOn]);
@@ -298,7 +301,7 @@ export default function MaintenanceDoneModal({
     }
     const trimmedRemarks = remarks.trim();
     if (!remarksOk) {
-      setError(`Close-out remark must be at least ${MIN_PM_DONE_WORDS} words`);
+      setError(`Close-out remark must be at least ${MIN_PM_DONE_LETTERS} letters`);
       return;
     }
     if (!techniciansOk) {
@@ -548,17 +551,17 @@ export default function MaintenanceDoneModal({
               ) : null}
             </div>
 
-            {/* Close-out remark (minimum 20 words, not sentence) */}
+            {/* Close-out remark (minimum 20 letters) */}
             <div className="flex items-center justify-between gap-2 mb-1.5">
               <label className="text-[10px] font-black uppercase tracking-wider text-slate-500">
-                Close-out remark <span className="text-rose-600">* min {MIN_PM_DONE_WORDS} words</span>
+                Close-out remark <span className="text-rose-600">* min {MIN_PM_DONE_LETTERS} letters</span>
               </label>
               <span
                 className={`text-[10px] font-black tabular-nums ${
                   remarksOk ? 'text-emerald-700' : 'text-slate-500'
                 }`}
               >
-                {words} / {MIN_PM_DONE_WORDS} words
+                {letterCount} / {MIN_PM_DONE_LETTERS} letters
               </span>
             </div>
             <textarea
@@ -569,16 +572,18 @@ export default function MaintenanceDoneModal({
               }}
               rows={4}
               disabled={saving}
-              placeholder="Describe the PM work done, parts checked/replaced, observations, and confirmation that the machine is running (minimum 20 words)…"
+              placeholder="Describe the PM work done, parts checked/replaced, observations, and confirmation that the machine is running (minimum 20 letters)…"
               className="w-full input-geometric text-sm mb-1.5 resize-y min-h-[104px]"
             />
             {!remarksOk ? (
               <p className="text-[11px] text-slate-500 mb-4">
-                Enter at least {MIN_PM_DONE_WORDS} words ({MIN_PM_DONE_WORDS - words} more word
-                {MIN_PM_DONE_WORDS - words === 1 ? '' : 's'} needed).
+                Enter at least {MIN_PM_DONE_LETTERS} letters ({MIN_PM_DONE_LETTERS - letterCount} more letter
+                {MIN_PM_DONE_LETTERS - letterCount === 1 ? '' : 's'} needed).
               </p>
             ) : (
-              <p className="text-[11px] text-emerald-700 mb-4">Remark word requirement met ({words} words).</p>
+              <p className="text-[11px] text-emerald-700 mb-4">
+                Remark length met ({letterCount} letters).
+              </p>
             )}
 
             <label className="block text-[10px] font-black uppercase tracking-wider text-slate-400 mb-1.5">

@@ -4912,9 +4912,9 @@ app.post("/api/maintenance/machines/:id/done", async (req, res) => {
     const doneOn = rawDoneOn;
 
     const remarks = String(body.remarks || "").trim();
-    const wordCount = remarks.split(/\s+/).filter(Boolean).length;
-    if (wordCount < 20) {
-      return res.status(400).json({ error: "Close-out remark must be at least 20 words" });
+    const letterCount = remarks.replace(/\s+/g, "").length;
+    if (letterCount < 20) {
+      return res.status(400).json({ error: "Close-out remark must be at least 20 letters" });
     }
 
     const checkSheetData = String(body.checkSheetData || "").trim();
